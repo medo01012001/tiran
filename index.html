@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <title>تيران — كورة 5 ضد 5 أونلاين</title>
+  <meta name="description" content="تيران: لعبة كورة 5 ضد 5 أونلاين. قاد روم، صيفط الكود لصحابك، واللي ناقص كيعوضو الذكاء الاصطناعي.">
+  <meta name="author" content="المهدي وهبي">
+  <meta name="theme-color" content="#0c2e21">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⚽</text></svg>">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Lalezar&family=Rubik:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=1">
+</head>
+<body>
+  <canvas id="cv"></canvas>
+  <div id="hud" hidden>
+    <div class="board" dir="ltr">
+      <span class="tm" id="tm0"></span><b id="s0">0</b><span class="clk" id="clk">0:00</span><b id="s1">0</b><span class="tm" id="tm1"></span>
+    </div>
+    <button id="menuBtn" aria-label="القائمة"><i></i><i></i><i></i></button>
+    <div id="net"></div>
+    <div id="banner" aria-live="polite"></div>
+    <div id="rep">إعادة</div>
+    <div id="keys"></div>
+  </div>
+  <div id="touch" hidden>
+    <div id="stickZone"><div id="stick"><div id="knob"></div></div></div>
+    <button id="bEmo" aria-label="هضرة">هضرة</button>
+    <button id="bSprint">سرعة</button>
+    <button id="bPass">باس</button>
+    <button id="bShoot">تسديد</button>
+  </div>
+  <div id="emo" hidden></div>
+  <main id="ui"></main>
+  <div id="modal" hidden></div>
+  <div id="toast" aria-live="polite"></div>
+  <script src="js/config.js?v=1"></script>
+  <script src="js/sim.js?v=1"></script>
+  <script src="js/ai.js?v=1"></script>
+  <script src="js/render.js?v=1"></script>
+  <script src="js/audio.js?v=1"></script>
+  <script src="js/net.js?v=1"></script>
+  <script src="js/main.js?v=1"></script>
+</body>
+</html>
