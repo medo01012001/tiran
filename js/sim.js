@@ -38,6 +38,28 @@
     if (o.y < -Y) { o.y = -Y; if (o.vy < 0) o.vy = 0; } else if (o.y > Y) { o.y = Y; if (o.vy > 0) o.vy = 0; }
   }
 
+  // الأزرار: 1 سرعة، 2 باس، 4 تسديد، 8 عالية، 16 بينية، 32 R1/RB، 64 L1/LB، 128 L2/LT
+  const BT = { SPRINT: 1, PASS: 2, SHOOT: 4, LOB: 8, THRU: 16, R1: 32, L1: 64, L2: 128 };
+  // مساعدات الحركة (كتستعمل فالهوست وعند اللاعب): own = 0 حتى واحد، 1 عندي، 2 عند صاحبي، 3 عند الخصم
+  function assist(o, s, btn, pad, mx, my, own, b) {
+    const r = { mx, my, sp: !!(btn & 1), mul: 1, face: false };
+    if (!pad) return r;
+    if (btn & BT.L2) { r.mul = own === 1 ? 0.5 : 0.8; r.face = own !== 1; if (own === 1) r.sp = false; }
+    if (own === 3 && (btn & BT.PASS)) {
+      // المحاصرة: كيتبع اللي عندو الكرة وكيبقى بينو وبين المرمى
+      const gx = -s * F.W / 2, L = hyp(gx - b.x, b.y) || 1;
+      const dx = b.x + (gx - b.x) / L * 44 - o.x, dy = b.y - b.y / L * 44 - o.y, d = hyp(dx, dy), k = Math.min(1, d / 30);
+      r.mx = d > 3 ? dx / d * k : 0; r.my = d > 3 ? dy / d * k : 0; r.face = d < 90;
+    }
+    return r;
+  }
+  function assistMove(o, r, has, dt) {
+    const d0 = o.dir;
+    moveStep(o, r.mx, r.my, r.sp, has, dt, r.mul);
+    if (r.face) o.dir = d0 + angDiff(Math.atan2(r.fy - o.y, r.fx - o.x), d0) * (1 - Math.exp(-dt * 14));
+  }
+  const clr = h => { h.passT = h.shotT = h.lobT = h.thrT = 0; };
+
   class Sim {
     constructor(opt) {
       this.opt = Object.assign({ dur: 300, lvl: 1, sw: true }, opt);
@@ -48,7 +70,7 @@
       this.p = [];
       for (let i = 0; i < 10; i++) this.p.push({
         i, team: i < 5 ? 0 : 1, role: i % 5, s: i < 5 ? 1 : -1, x: 0, y: 0, vx: 0, vy: 0, dir: 0, st: 0, stT: 0,
-        stam: 1, tired: false, cool: 0, kickT: 0, h: -1, ai: { next: 0, tx: 0, ty: 0, posT: 0, mx: 0, my: 0, sp: false, held: 0, hold: 0 }
+        stam: 1, tired: false, immune: 0, cool: 0, kickT: 0, h: -1, ai: { next: 0, tx: 0, ty: 0, posT: 0, mx: 0, my: 0, sp: false, held: 0, hold: 0 }
       });
       this.b = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 };
       this.owner = -1; this.ownT = 0; this.passTo = -1; this.passH = -1;
@@ -68,7 +90,7 @@
         // إلا كان شي واحد كيتحكم فهاد اللاعب، كيرجع لبلاصتو الأصلية
         const cur = this.p[slot].h;
         if (cur >= 0) this.giveCtrl(cur, cur);
-        this.humans[slot] = { slot, ctrl: slot, mx: 0, my: 0, btn: 0, prev: 0, passT: 0, shotT: 0, ack: 0, idle: 0, swCd: 0 };
+        this.humans[slot] = { slot, ctrl: slot, mx: 0, my: 0, btn: 0, prev: 0, passT: 0, shotT: 0, lobT: 0, thrT: 0, pad: false, rs: 0, prs: 0, tkCd: 0, skCd: 0, ack: 0, idle: 0, swCd: 0 };
         this.p[slot].h = slot;
       } else if (!on && h) {
         this.p[h.ctrl].h = -1; this.humans[slot] = null;
@@ -78,12 +100,14 @@
       const h = this.humans[slot];
       if (!h || h.ctrl === idx || this.p[idx].h >= 0) return;
       this.p[h.ctrl].h = -1; h.ctrl = idx; this.p[idx].h = slot;
-      h.passT = h.shotT = 0; h.prev = h.btn; h.swCd = 0.25;
+      clr(h); h.prev = h.btn; h.prs = h.rs; h.swCd = 0.2;
     }
-    input(slot, mx, my, btn, ack) {
+    input(slot, mx, my, btn, ack, ext) {
       const h = this.humans[slot];
       if (!h) return;
-      if (mx || my || btn) h.idle = 0;
+      ext = ext || 0;
+      if (mx || my || btn || (ext & 15)) h.idle = 0;
+      h.rs = ext & 15; h.pad = !!(ext & 16);
       h.mx = mx; h.my = my; h.btn = btn; if (ack !== undefined) h.ack = ack;
     }
 
@@ -99,7 +123,7 @@
       }
       Object.assign(this.b, { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0 });
       this.owner = -1; this.passTo = -1; this.passH = -1; this.lastKick = this.prevKick = null;
-      for (const h of this.humans) if (h) { h.passT = h.shotT = 0; }
+      for (const h of this.humans) if (h) clr(h);
     }
 
     step(dt) {
@@ -133,21 +157,33 @@
       this.stats.poss[ot] += dt;
       if (this.owner >= 0) this.ownT += dt;
 
+      this.rush = [false, false]; this.press = [false, false];
+      for (const h of this.humans) if (h && h.pad && h.idle < 12) {
+        const q = this.p[h.ctrl]; if (this.owner >= 0 && this.p[this.owner].team === q.team) continue;
+        if (h.btn & BT.THRU) this.rush[q.team] = true; if (h.btn & BT.R1) this.press[q.team] = true;
+      }
       for (const p of this.p) {
         p.cool -= dt; p.kickT -= dt;
         const h = p.h >= 0 ? this.humans[p.h] : null;
-        if (h) { h.idle += dt; h.swCd -= dt; }
-        let mx = 0, my = 0, sp = false, mul = 1;
+        p.immune -= dt; p.shield = p.jock = false;
+        if (h) { h.idle += dt; h.swCd -= dt; h.tkCd -= dt; h.skCd -= dt; }
+        let mx = 0, my = 0, sp = false, mul = 1, as = null;
         if (h && h.idle < 12) { mx = h.mx; my = h.my; sp = !!(h.btn & 1); }
         if (p.st !== ST.NORM) { this.stateStep(p, dt); if (h) h.prev = h.btn; continue; }
         if (h && h.idle < 12) this.human(p, h, dt);
         else { G.AI.player(this, p, dt); mx = p.ai.mx; my = p.ai.my; sp = p.ai.sp; mul = this.lv.spd; if (h) h.prev = h.btn; }
         if (p.st !== ST.NORM) { this.stateStep(p, dt); continue; }
+        if (h && h.idle < 12 && p.h === h.slot) {
+          const own = this.owner < 0 ? 0 : this.owner === p.i ? 1 : this.p[this.owner].team === p.team ? 2 : this.gkHold(this.p[this.owner]) ? 0 : 3;
+          as = assist(p, p.s, h.btn, h.pad, mx, my, own, this.b); as.fx = this.b.x; as.fy = this.b.y;
+          mx = as.mx; my = as.my; sp = as.sp;
+          if (h.pad && h.btn & BT.L2) { if (own === 1) p.shield = true; else p.jock = true; }
+        }
         const moving = hyp(mx, my) > 0.2;
         if (sp && moving && !p.tired) { p.stam -= dt * 0.2; if (p.stam <= 0) { p.stam = 0; p.tired = true; } }
         else { p.stam = Math.min(1, p.stam + dt * (moving ? 0.11 : 0.2)); if (p.stam > 0.25) p.tired = false; sp = false; }
         if (this.gkHold(p) && p.h < 0) mul *= 0.6;
-        moveStep(p, mx, my, sp, this.owner === p.i, dt, mul);
+        if (as) { as.sp = sp; assistMove(p, as, this.owner === p.i, dt); } else moveStep(p, mx, my, sp, this.owner === p.i, dt, mul);
       }
       this.collide();
       this.steal(dt);
@@ -190,49 +226,109 @@
 
     // ---------- تحكم اللاعب الحقيقي ----------
     human(p, h, dt) {
-      const down = b => h.btn & b, was = b => h.prev & b;
+      const down = b => h.btn & b, was = b => h.prev & b, hit = b => down(b) && !was(b);
       const mine = this.owner === p.i;
       const mateHas = this.owner >= 0 && !mine && this.p[this.owner].team === p.team;
+      const flick = h.rs && !h.prs ? (h.rs - 1) * Math.PI / 4 : null;
+      const keeper = p.role === 0 && this.inBox(p);
       if (mine) {
-        // الباس: ضغطة = باس فالأرض، ضغطة مطولة = باس عالية
-        if (down(2) && !was(2)) h.passT = 0.0001;
-        else if (down(2) && h.passT > 0) { h.passT += dt; if (h.passT > 0.55) { this.hPass(p, h, true); h.passT = 0; } }
-        else if (!down(2) && h.passT > 0) { this.hPass(p, h, h.passT > 0.24); h.passT = 0; }
-        if (down(4) && !was(4)) h.shotT = 0.0001;
-        else if (down(4) && h.shotT > 0) h.shotT += dt;
-        else if (!down(4) && h.shotT > 0) { this.hShoot(p, h, clamp(h.shotT / 0.75, 0, 1)); h.shotT = 0; }
-      } else {
-        h.passT = h.shotT = 0;
-        if (down(2) && !was(2)) {
-          if (mateHas) { this.call[p.i] = this.t; this.emit('call', { i: p.i }); }
-          else this.switchCtrl(h);
+        if (h.shotT > 0 && hit(BT.PASS)) { clr(h); h.prev = h.btn; h.prs = h.rs; return; }      // تسديدة كاذبة
+        if (h.pad) {
+          // مانيطة: قوة الباس على حساب شحال ضاغط
+          for (const [k, bit] of [['passT', BT.PASS], ['lobT', BT.LOB], ['thrT', BT.THRU]]) {
+            if (hit(bit)) { clr(h); h[k] = 0.0001; }
+            else if (h[k] > 0 && down(bit)) h[k] += dt;
+            else if (h[k] > 0) {
+              const pow = h[k] < 0.13 ? 0 : clamp(h[k] / 0.7, 0, 1), a = this.aimVec(p, h), thru = bit === BT.THRU; clr(h);
+              this.pass(p, a[0], a[1], bit === BT.LOB || (thru && !!down(BT.L1)), null, undefined, { pow, thru, driven: bit === BT.PASS && !!down(BT.R1) });
+              h.prev = h.btn; h.prs = h.rs; return;
+            }
+          }
+          if (hit(BT.L1)) this.sendRun(p, h);
+          if (flick !== null && h.skCd <= 0 && !this.gkHold(p)) this.skill(p, h, flick);
+        } else {
+          // الباس: ضغطة = باس فالأرض، ضغطة مطولة = باس عالية
+          if (hit(BT.PASS)) h.passT = 0.0001;
+          else if (down(BT.PASS) && h.passT > 0) { h.passT += dt; if (h.passT > 0.55) { this.hPass(p, h, true); h.passT = 0; } }
+          else if (!down(BT.PASS) && h.passT > 0) { this.hPass(p, h, h.passT > 0.24); h.passT = 0; }
+          else if (hit(BT.LOB)) this.hPass(p, h, true);
+          else if (hit(BT.THRU)) { const a = this.aimVec(p, h); this.pass(p, a[0], a[1], false, null, undefined, { thru: true }); }
+          if (this.owner !== p.i) { clr(h); h.prev = h.btn; return; }
         }
-        if (down(4) && !was(4) && !mateHas) {
-          const m = hyp(h.mx, h.my);
-          const a = m > 0.2 ? Math.atan2(h.my, h.mx) : p.dir;
-          if (p.role === 0 && this.inBox(p)) this.dive(p, a); else this.slide(p, a);
+        if (hit(BT.SHOOT)) { clr(h); h.shotT = 0.0001; }
+        else if (down(BT.SHOOT) && h.shotT > 0) h.shotT += dt;
+        else if (!down(BT.SHOOT) && h.shotT > 0) { const t = h.shotT; clr(h); this.hShoot(p, h, clamp(t / 0.75, 0, 1), h.pad && down(BT.R1) ? 1 : h.pad && down(BT.L1) ? 2 : 0); }
+      } else {
+        clr(h);
+        const m = hyp(h.mx, h.my), a = m > 0.2 ? Math.atan2(h.my, h.mx) : p.dir;
+        if (mateHas) {
+          if (hit(BT.PASS) || (h.pad && (hit(BT.LOB) || hit(BT.THRU)))) { this.call[p.i] = this.t; this.emit('call', { i: p.i }); }
+        } else if (h.pad) {
+          if (hit(BT.L1)) this.switchCtrl(h);
+          else if (flick !== null) { if (keeper) this.dive(p, flick); else this.switchCtrl(h, flick); }
+          else if (hit(BT.SHOOT)) { if (keeper) this.dive(p, a); else this.standTackle(p, h); }
+          else if (hit(BT.LOB) && !keeper) this.slide(p, a);
+        } else {
+          if (hit(BT.PASS) || hit(BT.L1)) this.switchCtrl(h);
+          if (hit(BT.SHOOT)) { if (keeper) this.dive(p, a); else this.slide(p, a); }
         }
       }
-      h.prev = h.btn;
+      h.prev = h.btn; h.prs = h.rs;
     }
-    switchCtrl(h) {
+    // L1: أقرب لاعب؛ الستيك اليمنية: اللاعب اللي فهاديك الجهة
+    switchCtrl(h, ang) {
       if (!this.opt.sw || h.slot % 5 === 0 || h.swCd > 0) return;
       const me = this.p[h.ctrl];
       let best = null, bd = 1e9;
       for (const q of this.p) {
         if (q.team !== me.team || q.role === 0 || q.h >= 0) continue;
-        const goalSide = (this.b.x - q.x) * q.s > -20 ? 0 : 130;
-        const d = hyp(q.x - this.b.x, q.y - this.b.y) + goalSide;
+        let d;
+        if (ang === undefined) d = hyp(q.x - this.b.x, q.y - this.b.y) + ((this.b.x - q.x) * q.s > -20 ? 0 : 130);
+        else {
+          const da = Math.abs(angDiff(Math.atan2(q.y - me.y, q.x - me.x), ang));
+          if (da > 1.2) continue;
+          d = hyp(q.x - me.x, q.y - me.y) * (1 + da);
+        }
         if (d < bd) { bd = d; best = q; }
       }
       if (best) { this.giveCtrl(h.slot, best.i); this.emit('switch', { slot: h.slot }); }
+    }
+    // L1 والكرة عندك: واحد من صحابك كينطلق للقدام
+    sendRun(p, h) {
+      const a = this.aimVec(p, h); let best = null, bs = -1e9;
+      for (const q of this.p) {
+        if (q.team !== p.team || q === p || q.role === 0 || q.h >= 0) continue;
+        const dx = q.x - p.x, dy = q.y - p.y, d = hyp(dx, dy) || 1, s = (dx * a[0] + dy * a[1]) / d * 300 + dx * p.s * 0.5 - d * 0.3;
+        if (s > bs) { bs = s; best = q; }
+      }
+      if (best) { best.ai.runT = this.t + 2.2; this.emit('switch', { slot: h.slot }); }
+    }
+    // مراوغة بالستيك اليمنية
+    skill(p, h, ang) {
+      h.skCd = 1.1; p.immune = 0.42; p.stam = Math.max(0, p.stam - 0.07);
+      p.vx = Math.cos(ang) * 430; p.vy = Math.sin(ang) * 430;
+      this.emit('trap', { x: p.x });
+    }
+    // دخلة واقفة
+    standTackle(p, h) {
+      if (h.tkCd > 0) return;
+      h.tkCd = 0.55; p.kickT = 0.22;
+      const b = this.b, o = this.owner >= 0 ? this.p[this.owner] : null, ang = Math.atan2(b.y - p.y, b.x - p.x), d = hyp(b.x - p.x, b.y - p.y);
+      if (d < 130) { p.dir = ang; p.vx += Math.cos(ang) * 150; p.vy += Math.sin(ang) * 150; }
+      if (!o || o.team === p.team || this.gkHold(o) || d > PR + 40) return;
+      const rel = Math.abs(angDiff(Math.atan2(p.y - o.y, p.x - o.x), o.dir));
+      let c = rel < 1.1 ? 0.8 : rel < 2 ? 0.6 : 0.32;
+      if (o.shield) c *= 0.5;
+      if (o.immune > 0) c = 0;
+      if (Math.random() < c) { o.cool = 0.6; this.ps[p.i].st++; this.emit('tackle', { x: p.x, i: p.i }); this.gain(p); }
+      else { p.cool = 0.4; this.emit('block', { x: p.x }); }
     }
     aimVec(p, h) {
       const m = hyp(h.mx, h.my);
       return m > 0.2 ? [h.mx / m, h.my / m] : [Math.cos(p.dir), Math.sin(p.dir)];
     }
     hPass(p, h, lob) { const a = this.aimVec(p, h); this.pass(p, a[0], a[1], lob); }
-    hShoot(p, h, c) {
+    hShoot(p, h, c, kind) {
       const a = this.aimVec(p, h);
       const gx = p.s * F.W / 2, dx = gx - p.x;
       let ang = Math.atan2(a[1], a[0]);
@@ -244,6 +340,23 @@
         y = clamp(y, -lim, lim);
         ang = Math.atan2(y - p.y, dx);
       }
+      const D = Math.abs(dx) / Math.max(0.3, Math.abs(Math.cos(ang)));
+      if (kind === 2 && D < 700) {
+        // تشيپ: فوق الحارس (L1)
+        const T = 0.5 + D / 1000, v = D / T * 1.05;
+        ang += gauss() * 0.03;
+        this.shoot(p, ang, 0.2);
+        this.b.vx = Math.cos(ang) * v; this.b.vy = Math.sin(ang) * v; this.b.vz = (62 + (c - 0.45) * 50 + GRAV * T * T / 2) / T; this.b.chip = true;
+        return;
+      }
+      if (kind === 1) {
+        // تسديدة ملفوفة (R1): أبطأ ولكن مضبوطة وكتدور
+        c = Math.min(c, 0.9) * 0.72; ang += gauss() * (0.012 + c * 0.016);
+        const v = 760 + c * 560, side = Math.sign(Math.sin(ang - toGoal) || p.y || 1), off = 0.15 * side;
+        this.shoot(p, ang + off, c);
+        this.b.curl = -side * 2 * 0.15 * v * v / Math.max(220, D) * 1.05;
+        return;
+      }
       ang += gauss() * (0.022 + c * 0.04);
       this.shoot(p, ang, c);
     }
@@ -253,7 +366,7 @@
       const b = this.b;
       this.prevKick = this.lastKick; this.lastKick = { i: p.i, team: p.team, t: this.t }; this.kickTime = this.t;
       this.lastTeam = p.team;
-      this.owner = -1; b.vx = vx; b.vy = vy; b.vz = vz; b.z = Math.max(b.z, 1);
+      this.owner = -1; this.thruBy = -1; b.curl = 0; b.chip = false; b.vx = vx; b.vy = vy; b.vz = vz; b.z = Math.max(b.z, 1);
       const m = hyp(vx, vy) || 1;
       b.x = clamp(p.x + vx / m * (PR + 9), -F.W / 2 + BR, F.W / 2 - BR);
       b.y = clamp(p.y + vy / m * (PR + 9), -F.H / 2 + BR, F.H / 2 - BR);
@@ -270,7 +383,8 @@
       if (Math.cos(ang) * p.s > 0) { const y = p.y + Math.tan(ang) * (gx - p.x); if (Math.abs(y) < F.GW * 0.8) this.stats.shots[p.team]++; }
       this.emit('shot', { i: p.i, c, x: p.x });
     }
-    findMate(p, ax, ay, lob) {
+    findMate(p, ax, ay, lob, pow) {
+      const want = pow ? 110 + pow * 720 : 260;
       const a0 = Math.atan2(ay, ax);
       let best = null, bs = -1e9;
       for (const q of this.p) {
@@ -278,13 +392,14 @@
         const dx = q.x + q.vx * 0.25 - p.x, dy = q.y + q.vy * 0.25 - p.y, d = hyp(dx, dy);
         const da = Math.abs(angDiff(Math.atan2(dy, dx), a0));
         if (da > (lob ? 1.35 : 1.05) || d < 50) continue;
-        const s = -da * 560 - Math.abs(d - 260) * 0.35 - (q.role === 0 ? 200 : 0);
+        const s = -da * 560 - Math.abs(d - want) * (pow ? 0.8 : 0.35) - (q.role === 0 ? 200 : 0);
         if (s > bs) { bs = s; best = q; }
       }
       return best;
     }
-    pass(p, ax, ay, lob, mate, err) {
-      const q = mate || this.findMate(p, ax, ay, lob);
+    pass(p, ax, ay, lob, mate, err, o) {
+      o = o || {};
+      const q = mate || this.findMate(p, ax, ay, lob, o.pow);
       this.isShot = false;
       let vx, vy, vz = 0;
       if (q) {
@@ -292,20 +407,22 @@
         for (let k = 0; k < 3; k++) {
           const d = hyp(tx - p.x, ty - p.y);
           if (lob) { T = 0.55 + d / 1400; v = Math.max(60, d - PR - 14) / T * (1 + AIRDRAG * T / 2); }
-          else { v = Math.min(1050, 340 + DRAG * d); T = -Math.log(Math.max(0.08, 1 - d * DRAG / v)) / DRAG; }
-          tx = clamp(q.x + q.vx * T * 0.8, -F.W / 2 + 40, F.W / 2 - 40); ty = clamp(q.y + q.vy * T * 0.8, -F.H / 2 + 40, F.H / 2 - 40);
+          else { v = Math.min(1150, ((o.thru ? 250 : 340) + DRAG * d) * (o.driven ? 1.28 : 1)); T = -Math.log(Math.max(0.08, 1 - d * DRAG / v)) / DRAG; }
+          const run = o.thru ? (lob ? 105 : 150) + (o.pow || 0) * 130 : 0;
+          tx = clamp(q.x + run * p.s + q.vx * T * 0.8, -F.W / 2 + 40, F.W / 2 - 40); ty = clamp(q.y + q.vy * T * 0.8, -F.H / 2 + 40, F.H / 2 - 40);
         }
+        if (o.thru && q.h < 0) q.ai.runT = this.t + 1.5;
         const a = Math.atan2(ty - p.y, tx - p.x) + gauss() * (err === undefined ? 0.015 : err);
         vx = Math.cos(a) * v; vy = Math.sin(a) * v;
         if (lob) vz = GRAV * T / 2;
         this.passTo = q.i;
       } else {
-        const v = lob ? 560 : 640;
+        const v = (lob ? 480 : 540) + (o.pow || 0.3) * 340;
         vx = ax * v; vy = ay * v; vz = lob ? 380 : 0; this.passTo = -1;
       }
       this.passH = p.h;
       this.stats.passes[p.team]++; this.ps[p.i].ps++;
-      this.release(p, vx, vy, vz);
+      this.release(p, vx, vy, vz); this.thruBy = o.thru ? p.team : -1;
       this.emit('kick', { x: p.x, lob: lob ? 1 : 0 });
     }
     slide(p, a) {
@@ -347,7 +464,7 @@
 
     gain(p) {
       const prevTeam = this.lastTeam;
-      this.owner = p.i; this.ownT = 0; this.lastTeam = p.team; this.isShot = false;
+      this.b.curl = 0; this.owner = p.i; this.ownT = 0; this.lastTeam = p.team; this.isShot = false;
       p.ai.next = this.t + this.lv.think * rnd(0.6, 1.2); p.ai.held = 0; p.ai.hold = rnd(0.7, 1.5);
       if (prevTeam !== p.team) { this.prevKick = null; this.lastKick = null; }
       // تبديل التحكم للاعب اللي شد الكرة
@@ -364,7 +481,7 @@
     steal(dt) {
       if (this.owner < 0) return;
       const o = this.p[this.owner], b = this.b;
-      if (this.gkHold(o) || this.ownT < 0.45) return;
+      if (this.gkHold(o) || this.ownT < 0.45 || o.immune > 0) return;
       for (const q of this.p) {
         if (q.team === o.team || q.st || q.cool > 0) continue;
         const d = hyp(q.x - b.x, q.y - b.y);
@@ -372,6 +489,8 @@
         const rel = Math.abs(angDiff(Math.atan2(q.y - o.y, q.x - o.x), o.dir));
         let r = rel < 1 ? 3 : rel < 1.9 ? 1.7 : 0.7;
         if (hyp(o.vx, o.vy) > 250) r *= 1.35;
+        if (o.shield) r *= 0.35;
+        if (q.jock) r *= 1.4;
         if (q.h < 0) r *= this.lv.steal;
         if (o.h >= 0 && q.h < 0) r *= 0.8;
         if (Math.random() < r * dt) {
@@ -404,6 +523,7 @@
       const inNet = Math.abs(b.x) > X;
       const k = Math.exp(-dt * (b.z > 2 ? AIRDRAG : DRAG));
       b.vx *= k; b.vy *= k;
+      if (b.curl) { const v = hyp(b.vx, b.vy) || 1, c = b.curl * dt; const nx = -b.vy / v * c, ny = b.vx / v * c; b.vx += nx; b.vy += ny; b.curl *= Math.exp(-dt * 0.5); if (v < 300) b.curl = 0; }
       if (b.z > 0 || b.vz > 0) {
         b.vz -= GRAV * dt; b.z += b.vz * dt;
         if (b.z <= 0) { b.z = 0; if (b.vz < -90) { b.vz *= -0.52; b.vx *= 0.9; b.vy *= 0.9; } else b.vz = 0; }
@@ -449,7 +569,9 @@
       for (const p of this.p) {
         if (p.cool > 0 || p.st === ST.STUN || p.st === ST.SLIDE) continue;
         const gk = p.role === 0 && this.inBox(p);
-        if (b.z > (gk ? 92 : 48)) continue;
+        // التشيپ كيدوز الحارس غير إلا كان خارج من المرمى
+        const lim = !gk ? 48 : !b.chip ? 92 : F.W / 2 - Math.abs(p.x) < 80 ? 130 : 60;
+        if (b.z > lim) continue;
         let d;
         if (p.st === ST.DIVE) {
           // الجسم ممدود: قطعة من الرجلين لليدين
@@ -555,5 +677,5 @@
     return s;
   }
 
-  Object.assign(G, { F, PR, BR, PH, ST, Sim, decode, moveStep, clamp, hyp, rnd, gauss, angDiff, RUN, SPRINT, DRAG, AIRDRAG, GRAV, GOAL_LIVE, GOAL_TOTAL });
+  Object.assign(G, { F, PR, BR, PH, ST, BT, Sim, assist, assistMove, decode, moveStep, clamp, hyp, rnd, gauss, angDiff, RUN, SPRINT, DRAG, AIRDRAG, GRAV, GOAL_LIVE, GOAL_TOTAL });
 })(typeof window !== 'undefined' ? window : globalThis);

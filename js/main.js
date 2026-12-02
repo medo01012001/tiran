@@ -55,13 +55,13 @@ const HH = {   // شنو كيدير الهوست ملي كيوصلو شي حاج
     pushLobby();
   },
   input(id, buf) {
-    if (!A.sim || !buf || buf.byteLength !== 5) return;
+    if (!A.sim || !buf || (buf.byteLength !== 5 && buf.byteLength !== 6)) return;
     const d = new DataView(buf), i = A.lob.slots.findIndex(s => s && s.cid === id);
     if (i < 0) return;
     const h = A.sim.humans[i], seq = d.getUint16(0);
     if (h && h.seen && ((seq - h.ack) & 65535) > 32768) return;       // باكية قديمة
     if (h) h.seen = true;
-    A.sim.input(i, clamp(d.getInt8(2) / 100, -1, 1), clamp(d.getInt8(3) / 100, -1, 1), d.getUint8(4) & 7, seq);
+    A.sim.input(i, clamp(d.getInt8(2) / 100, -1, 1), clamp(d.getInt8(3) / 100, -1, 1), d.getUint8(4), seq, buf.byteLength > 5 ? d.getUint8(5) : 0);
   },
   msg(id, m) {
     if (m.t === 'slot') takeSlot(id, m.i);
@@ -202,7 +202,7 @@ function hostTick() {
   if (A.paused) return;
   A.acc += Math.min(dt, 0.25);
   const me = mySlot(), inp = readInput();
-  if (me >= 0) s.input(me, inp.mx, inp.my, inp.btn);
+  if (me >= 0) s.input(me, inp.mx, inp.my, inp.btn, undefined, inp.ext);
   while (A.acc >= 1 / 60) {
     A.acc -= 1 / 60; s.step(1 / 60);
     if (s.ev.length) {
@@ -238,11 +238,11 @@ function onEvent(e) {
   if (e.k === 'switch') { if (e.slot === mySlot()) Sound.play('switch'); return; }
   Sound.play(e.k, e);
   if (e.k === 'goal') {
-    R.confetti(e.team);
+    R.confetti(e.team); rumble(500, 0.8);
     banner('هدف!', e.own ? `${who(e)} سجل على راسو` : `${who(e)}${e.as >= 0 ? ' · باس ديال ' + pname(e.as) : ''}`, 2100);
   } else if (e.k === 'gold') banner('الهدف الذهبي', 'اللي سجل الأول كيربح', 2300);
   else if (e.k === 'end') banner('سالا الماتش', '', 3000);
-  else if (e.k === 'post') { R.shake = 0.5; R.ex = Math.max(R.ex, 0.6); }
+  else if (e.k === 'post') { rumble(120, 0.5); R.shake = 0.5; R.ex = Math.max(R.ex, 0.6); }
   else if (e.k === 'save') R.ex = Math.max(R.ex, 0.6);
   else if (e.k === 'shot' && e.c > 0.5) R.shake = Math.max(R.shake, 0.22);
 }
@@ -268,29 +268,96 @@ addEventListener('keydown', e => {
     if (e.code === 'Escape') { $('modal').hidden ? pauseMenu() : resume(); return; }
     if (!e.repeat && /^(Digit|Numpad)[1-4]$/.test(e.code)) sendEmote(+e.code.slice(-1) - 1);
   }
-  keys.add(e.code);
+  keys.add(e.code); padUse(null);
 });
 addEventListener('keyup', e => keys.delete(e.code));
 addEventListener('blur', () => keys.clear());
 const K = (...c) => c.some(k => keys.has(k));
 function readInput() {
-  if (!$('modal').hidden) return { mx: 0, my: 0, btn: 0 };
+  if (!$('modal').hidden) return { mx: 0, my: 0, btn: 0, ext: 0 };
   let mx = (K('ArrowRight', 'KeyD') ? 1 : 0) - (K('ArrowLeft', 'KeyA') ? 1 : 0), my = (K('ArrowDown', 'KeyS') ? 1 : 0) - (K('ArrowUp', 'KeyW') ? 1 : 0);
   if (mx && my) { mx *= 0.7071; my *= 0.7071; }
-  let sp = K('ShiftLeft', 'ShiftRight'), pa = K('KeyJ', 'KeyX', 'KeyE'), sh = K('Space', 'KeyK', 'KeyC');
+  let ext = 0, more = (K('KeyL') ? 8 : 0) | (K('KeyI') ? 16 : 0) | (K('KeyQ') ? 64 : 0), sp = K('ShiftLeft', 'ShiftRight'), pa = K('KeyJ', 'KeyX', 'KeyE'), sh = K('Space', 'KeyK', 'KeyC');
   if (tch.mx || tch.my) { mx = tch.mx; my = tch.my; }
   sp = sp || tch.sprint; pa = pa || tch.pass; sh = sh || tch.shoot;
-  for (const g of (navigator.getGamepads && navigator.getGamepads()) || []) {
-    if (!g || !g.connected) continue;
-    const b = i => g.buttons[i] && g.buttons[i].pressed;
-    let x = g.axes[0] || 0, y = g.axes[1] || 0;
-    if (hyp(x, y) < 0.22) { x = (b(15) ? 1 : 0) - (b(14) ? 1 : 0); y = (b(13) ? 1 : 0) - (b(12) ? 1 : 0); }
-    if (x || y) { mx = x; my = y; }
-    pa = pa || b(0); sh = sh || b(1) || b(2); sp = sp || b(5) || b(7);
-    if (b(9) && !A.gpS) { A.gpS = true; $('modal').hidden ? pauseMenu() : resume(); } else if (!b(9)) A.gpS = false;
+  const g = getPad();
+  if (g && !A.padWait) {
+    const on = i => padOn(g, i);
+    let x = g.axes[0] || 0, y = g.axes[1] || 0; const m = hyp(x, y);
+    if (m < 0.2) x = y = 0; else { const k = Math.min(1, (m - 0.2) / 0.65) / m; x *= k; y *= k; }
+    const rx = g.axes[2] || 0, ry = g.axes[3] || 0, rs = hyp(rx, ry) > 0.6 ? ((Math.round(Math.atan2(ry, rx) / (Math.PI / 4)) + 8) % 8) + 1 : 0;
+    const b = (on(7) ? 1 : 0) | (on(0) ? 2 : 0) | (on(1) ? 4 : 0) | (on(2) ? 8 : 0) | (on(3) ? 16 : 0) | (on(5) ? 32 : 0) | (on(4) ? 64 : 0) | (on(6) ? 128 : 0);
+    if (x || y || rs || b) padUse(g);
+    if (A.pad) return { mx: clamp(x, -1, 1), my: clamp(y, -1, 1), btn: b, ext: 16 | rs };
   }
-  return { mx: clamp(mx, -1, 1), my: clamp(my, -1, 1), btn: (sp ? 1 : 0) | (pa ? 2 : 0) | (sh ? 4 : 0) };
+  return { mx: clamp(mx, -1, 1), my: clamp(my, -1, 1), btn: (sp ? 1 : 0) | (pa ? 2 : 0) | (sh ? 4 : 0) | more, ext };
 }
+// ---------- المانيطة (نفس أزرار فيفا) ----------
+const padOn = (g, i) => { const b = g.buttons[i]; return !!b && (b.pressed || b.value > 0.35); };
+function getPad() {
+  let first = null;
+  for (const g of (navigator.getGamepads && navigator.getGamepads()) || []) {
+    if (!g || !g.connected || g.buttons.length < 10) continue;
+    if (A.padIx === g.index) return g;
+    first = first || g;
+  }
+  return first;
+}
+// اللاعب كيستعمل المانيطة ولا الكلافيي؟
+function padUse(g) {
+  const t = !g ? '' : /054c|playstation|dualshock|dualsense|wireless controller/i.test(g.id) ? 'ps' : 'xb';
+  if (g) A.padIx = g.index;
+  if ((A.pad || '') === t) return;
+  A.pad = t; if (t) A.padKind = t;
+  if (inMatch()) { $('keys').innerHTML = t ? padHint() : $('keys').innerHTML; $('touch').hidden = !!t || !(COARSE && mySlot() >= 0); if (t) { $('keys').style.opacity = ''; clearTimeout(A.kt); A.kt = setTimeout(() => ($('keys').style.opacity = 0), 25000); } else showScreen(); }
+}
+const BN = { ps: { a: '✕', b: '○', x: '□', y: '△', lb: 'L1', rb: 'R1', lt: 'L2', rt: 'R2' }, xb: { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT' } };
+const padN = () => BN[A.padKind || 'ps'];
+function padHint() { const n = padN(); return `<div>باس / محاصرة <kbd>${n.a}</kbd></div><div>تسديد / دخلة <kbd>${n.b}</kbd></div><div>عالية / زحلقة <kbd>${n.x}</kbd></div><div>بينية / خروج الحارس <kbd>${n.y}</kbd></div><div>تبديل اللاعب <kbd>${n.lb}</kbd></div><div>سرعة <kbd>${n.rt}</kbd></div>`; }
+function padHelp() {
+  const n = padN(), r = (k, t) => `<dt dir="ltr">${k}</dt><dd>${t}</dd>`;
+  modal(`<h2>أزرار المانيطة</h2><div class="seg"><button data-pk="ps" class="${n === BN.ps ? 'on' : ''}">PlayStation</button><button data-pk="xb" class="${n === BN.xb ? 'on' : ''}">Xbox</button></div>
+  <div class="padc"><div><h3>الهجوم</h3><dl>${r(n.a, 'باس')}${r(n.b, 'تسديد')}${r(n.x, 'باس عالية')}${r(n.y, 'باس بينية')}${r(n.rt, 'سرعة')}${r(n.lt, 'حماية الكرة')}${r(n.rb + ' + ' + n.b, 'تسديدة ملفوفة')}${r(n.lb + ' + ' + n.b, 'تشيپ فوق الحارس')}${r(n.rb + ' + ' + n.a, 'باس قوية')}${r(n.lb + ' + ' + n.y, 'بينية عالية')}${r(n.lb, 'صيفط صاحبك يجري')}${r(n.b + ' → ' + n.a, 'تسديدة كاذبة')}${r('R', 'مراوغة')}</dl></div>
+  <div><h3>الدفاع</h3><dl>${r(n.lb, 'تبديل اللاعب')}${r('R', 'تبديل للاعب فهاديك الجهة')}${r(n.a, 'محاصرة (بقى ضاغط)')}${r(n.b, 'دخلة واقفة')}${r(n.x, 'زحلقة')}${r(n.y, 'خروج الحارس')}${r(n.rb, 'صاحبك يضغط معاك')}${r(n.lt, 'دفاع مواجه للكرة')}${r(n.rt, 'سرعة')}</dl><p><small>طوّل الضغطة باش تزيد القوة. الأسهم ديال المانيطة: هضرة مع صحابك.</small></p></div></div><button class="btn main" data-a="resume">فهمت</button>`);
+}
+function rumble(ms, k) { const g = A.pad && getPad(), v = g && g.vibrationActuator; if (v && v.playEffect) v.playEffect('dual-rumble', { duration: ms, strongMagnitude: k, weakMagnitude: k * 0.6 }).catch(() => {}); }
+// المانيطة فالقوائم: الأسهم كيتحركو، ✕ كيختار، ○ كيرجع، Options كيوقف
+function padUI() {
+  const g = getPad(); if (!g) { A.padWait = false; return; }
+  const cur = g.buttons.map((b, i) => padOn(g, i)), old = A.padOld || []; A.padOld = cur;
+  const hit = i => cur[i] && !old[i], menu = !inMatch() || !$('modal').hidden;
+  if (A.padWait && !cur.slice(0, 8).some(Boolean)) A.padWait = false;      // حتى يطلق الأزرار عاد يلعب
+  if (hit(9) && inMatch()) { padUse(g); A.padWait = true; $('modal').hidden ? pauseMenu() : resume(); return; }
+  if (!menu) { for (const [i, n] of [[12, 0], [15, 1], [13, 2], [14, 3]]) if (hit(i)) { padUse(g); sendEmote(n); } return; }
+  const ax = Math.abs(g.axes[0]) > 0.6 ? [Math.sign(g.axes[0]), 0] : Math.abs(g.axes[1]) > 0.6 ? [0, Math.sign(g.axes[1])] : null;
+  let d = hit(12) ? [0, -1] : hit(13) ? [0, 1] : hit(14) ? [-1, 0] : hit(15) ? [1, 0] : null;
+  if (ax && performance.now() > (A.padRep || 0)) { d = ax; A.padRep = performance.now() + 230; } else if (!ax) A.padRep = 0;
+  const root = $('modal').hidden ? $('ui') : $('modal');
+  const all = [...root.querySelectorAll('button:not(:disabled),input')];
+  if (!all.length) return;
+  let f = all.includes(document.activeElement) ? document.activeElement : null;
+  if (d) {
+    padUse(g);
+    if (!f) f = root.querySelector('.main') || all[0];
+    else {
+      const c = e => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }, [x, y] = c(f); let best = null, bs = 1e9;
+      for (const e of all) { if (e === f) continue; const q = c(e), dx = q[0] - x, dy = q[1] - y, al = dx * d[0] + dy * d[1], pe = Math.abs(dx * d[1]) + Math.abs(dy * d[0]); if (al < 6) continue; const s = al + pe * 1.8; if (s < bs) { bs = s; best = e; } }
+      if (best) f = best;
+    }
+    f.focus({ focusVisible: true }); f.scrollIntoView({ block: 'nearest' });
+  } else if (hit(0)) {
+    padUse(g); A.padWait = true;
+    if (!f) { f = root.querySelector('.main') || all[0]; f.focus({ focusVisible: true }); }
+    else {
+      const ds = Object.entries(f.dataset)[0], v = f.dataset.v; f.click();
+      // الفيستيير كيتعاود يترسم: كنرجعو لنفس الزر
+      if (ds && !document.contains(f)) { const e = [...document.querySelectorAll(`[data-${ds[0]}="${ds[1]}"]`)].find(z => z.dataset.v === v && !z.disabled); if (e) e.focus({ focusVisible: true }); }
+    }
+  } else if (hit(1) && !$('modal').hidden && !root.querySelector('.spin')) { A.padWait = true; resume(); }
+}
+addEventListener('gamepadconnected', e => { padUse(e.gamepad); toast('المانيطة مربوطة. نفس أزرار فيفا.'); });
+addEventListener('gamepaddisconnected', () => { if (A.pad) { padUse(null); if (inMatch() && !A.net && $('modal').hidden) pauseMenu(); } });
+addEventListener('pointerdown', e => { if (e.pointerType === 'touch') padUse(null); });
 // الجويستيك
 (() => {
   const z = $('stickZone'), st = $('stick'), kn = $('knob'); let id = null, cx = 0, cy = 0;
@@ -354,14 +421,16 @@ function simView(s, ex) {
 // ---------- اللاعب ديالي كيتحرك فالحين (بلا ما يتسنى الهوست) ----------
 function predTick() {
   const inp = readInput(), seq = (A.seq = (A.seq + 1) & 65535), P = A.pred;
-  if (P) { moveStep(P, inp.mx, inp.my, (inp.btn & 1) && !P.tired && P.stam > 0.01, P.has, 1 / 60, 1); A.hist[seq & 255] = { s: seq, x: P.x, y: P.y }; }
-  const ch = inp.btn !== A.lastBtn || (!inp.mx && !inp.my) !== A.lastStill;
+  if (P) {
+    const r = assist(P, P.i < 5 ? 1 : -1, inp.btn, inp.ext & 16, inp.mx, inp.my, P.own, P.b);
+    r.sp = r.sp && !P.tired && P.stam > 0.01; r.fx = P.b.x; r.fy = P.b.y; assistMove(P, r, P.has, 1 / 60); A.hist[seq & 255] = { s: seq, x: P.x, y: P.y }; }
+  const ch = inp.btn !== A.lastBtn || inp.ext !== A.lastExt || (!inp.mx && !inp.my) !== A.lastStill;
   if (A.net && (ch || A.dup > 0 || seq % 2 === 0)) {
     A.dup = ch ? 2 : A.dup - 1;                                  // الأزرار كيتصيفطو 3 المرات باش ما يضيعوش
-    const d = new DataView(new ArrayBuffer(5)); d.setUint16(0, seq); d.setInt8(2, Math.round(inp.mx * 100)); d.setInt8(3, Math.round(inp.my * 100)); d.setUint8(4, inp.btn);
+    const d = new DataView(new ArrayBuffer(6)); d.setUint8(5, inp.ext); d.setUint16(0, seq); d.setInt8(2, Math.round(inp.mx * 100)); d.setInt8(3, Math.round(inp.my * 100)); d.setUint8(4, inp.btn);
     A.net.input(d.buffer, ch);
   }
-  A.lastBtn = inp.btn; A.lastStill = !inp.mx && !inp.my;
+  A.lastBtn = inp.btn; A.lastExt = inp.ext; A.lastStill = !inp.mx && !inp.my;
 }
 function reconcile(s) {
   const m = mySlot(), h = m >= 0 ? s.h[m] : null;
@@ -369,7 +438,8 @@ function reconcile(s) {
   const p = s.p[h.ctrl];
   if (p.st) { A.pred = null; return; }
   if (!A.pred || A.pred.i !== h.ctrl) { A.pred = { i: h.ctrl, x: p.x, y: p.y, vx: p.vx, vy: p.vy, dir: p.dir, stam: p.stam }; A.hist = []; }
-  const P = A.pred; P.stam = p.stam; P.tired = p.tired; P.has = s.owner === h.ctrl;
+  const P = A.pred; P.stam = p.stam; P.tired = p.tired; P.has = s.owner === h.ctrl; P.b = s.b;
+  P.own = s.owner < 0 ? 0 : P.has ? 1 : (s.owner < 5) === (h.ctrl < 5) ? 2 : s.p[s.owner].hold ? 0 : 3;
   const o = A.hist[h.ack & 255];
   if (o && o.s === h.ack) {
     const ex = p.x - o.x, ey = p.y - o.y, e = hyp(ex, ey);
@@ -387,7 +457,7 @@ function startView() {
 }
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min((now - (A.fl || now)) / 1000, 0.1); A.fl = now;
+  const dt = Math.min((now - (A.fl || now)) / 1000, 0.1); A.fl = now; padUI();
   if (inMatch()) matchFrame(dt); else demoFrame(dt);
 }
 function demoFrame(dt) {
@@ -420,7 +490,8 @@ function matchFrame(dt) {
   }
   // الشحنة ديال التسديد
   const inp = readInput();
-  A.charge = v.owner === me && me >= 0 && v.phase === PH.PLAY && (inp.btn & 4) && (A.charge > 0 || !A.prevSh) ? (A.charge || 0) + dt / 0.75 : 0; A.prevSh = !!(inp.btn & 4);
+  const cb = inp.btn & (inp.ext & 16 ? 30 : 4), fake = (inp.btn & 4) && (inp.btn & 2);
+  A.charge = v.owner === me && me >= 0 && v.phase === PH.PLAY && cb && !fake && (A.charge > 0 || !A.prevSh) ? Math.min((A.charge || 0) + dt / 0.75, cb & 4 ? 1 : 0.9) : 0; A.prevSh = !!cb;
   for (const b of A.bubbles) b.age += dt; A.bubbles = A.bubbles.filter(b => b.age < 2.2);
   const humans = v.h.map((h, i) => ({ ctrl: h.ctrl, name: L.slots[i] && L.slots[i].name })).filter(h => h.ctrl >= 0);
   // الإعادة
@@ -450,10 +521,10 @@ const tc = {}; function txt(id, s) { if (tc[id] !== s) { tc[id] = s; $(id).textC
 function hudNames() { for (const t of [0, 1]) { const e = $('tm' + t), k = kit(t); e.textContent = k.n; e.style.background = k.a; e.style.color = k.t; } }
 function showScreen() {
   const L = A.lob, u = $('ui'), m = inMatch();
-  $('hud').hidden = !m; document.body.classList.toggle('tch', COARSE); $('touch').hidden = !(m && COARSE && mySlot() >= 0); $('emo').hidden = true;
+  $('hud').hidden = !m; document.body.classList.toggle('tch', COARSE); $('touch').hidden = !(m && COARSE && !A.pad && mySlot() >= 0); $('emo').hidden = true;
   if (m) {
     u.innerHTML = ''; hudNames();
-    $('keys').innerHTML = `<div>الحركة <kbd>WASD</kbd> أو <kbd>← ↑ ↓ →</kbd></div><div>باس (طوّل: عالية) <kbd>J</kbd></div><div>تسديد / زحلقة <kbd>Space</kbd></div><div>سرعة <kbd>Shift</kbd></div>`;
+    $('keys').innerHTML = A.pad ? padHint() : `<div>الحركة <kbd>WASD</kbd> أو <kbd>← ↑ ↓ →</kbd></div><div>باس (طوّل: عالية) <kbd>J</kbd></div><div>تسديد / زحلقة <kbd>Space</kbd></div><div>سرعة <kbd>Shift</kbd></div>`;
     clearTimeout(A.kt); $('keys').style.opacity = ''; A.kt = setTimeout(() => ($('keys').style.opacity = 0), 25000);
     return;
   }
@@ -471,7 +542,7 @@ function home() {
       : `<button class="btn main" data-a="create">قاد روم</button><div class="or">ولا عندك كود؟</div><form class="join" id="jf"><input type="text" id="cd" maxlength="4" placeholder="الكود" autocomplete="off" autocapitalize="characters" aria-label="كود الروم"><button class="btn">دخل</button></form>`}
       <button class="btn" data-a="solo">لعب بوحدك</button>
     </div>
-    <p class="credit"><button class="linkb" data-a="help">كيفاش كتلعب</button><br>برمجة: المهدي وهبي</p></div>`;
+    <p class="credit"><button class="linkb" data-a="help">كيفاش كتلعب</button> <button class="linkb" data-a="pad">أزرار المانيطة</button><br>برمجة: المهدي وهبي</p></div>`;
   if ($('jf')) $('jf').onsubmit = e => { e.preventDefault(); joinRoom($('cd').value); };
 }
 const POS = [[7, 50], [20, 50], [32, 20], [32, 80], [42, 50]];
@@ -513,13 +584,14 @@ function result() {
 function pauseMenu() {
   if (!inMatch()) return;
   A.paused = !A.net;
-  modal(`<h2>${A.paused ? 'الماتش واقف' : 'القائمة'}</h2><button class="btn main" data-a="resume">كمل اللعب</button><button class="btn" data-a="mute">${Sound.muted ? 'شعل الصوت' : 'طفي الصوت'}</button><button class="btn" data-a="help">كيفاش كتلعب</button><button class="btn" data-a="full">الشاشة كاملة</button>${isHost() ? '<button class="btn" data-a="stop">سالي الماتش</button>' : ''}<button class="btn bad" data-a="leave">خرج من ${A.net ? 'الروم' : 'الماتش'}</button>`);
+  modal(`<h2>${A.paused ? 'الماتش واقف' : 'القائمة'}</h2><button class="btn main" data-a="resume">كمل اللعب</button><button class="btn" data-a="mute">${Sound.muted ? 'شعل الصوت' : 'طفي الصوت'}</button><button class="btn" data-a="help">كيفاش كتلعب</button><button class="btn" data-a="pad">أزرار المانيطة</button><button class="btn" data-a="full">الشاشة كاملة</button>${isHost() ? '<button class="btn" data-a="stop">سالي الماتش</button>' : ''}<button class="btn bad" data-a="leave">خرج من ${A.net ? 'الروم' : 'الماتش'}</button>`);
 }
 function resume() { A.paused = false; A.last = performance.now(); modal(''); }
 function help() {
+  if (A.pad) return padHelp();
   modal(`<h2>كيفاش كتلعب</h2><dl>${COARSE
     ? '<dt>الجويستيك</dt><dd>الحركة، حط صبعك فين بغيتي فالجهة ديال ليسر</dd><dt>باس</dt><dd>ضغطة: باس فالأرض. طوّل: باس عالية</dd><dt>تسديد</dt><dd>طوّل باش تقوى. إلا حمارت غادي تطلع الفوق</dd><dt>سرعة</dt><dd>ضغط عليها باش تجري، ورد البال للنفس</dd>'
-    : '<dt>الحركة</dt><dd>WASD أو الأسهم</dd><dt>باس</dt><dd>J أو X. ضغطة: فالأرض. طوّل: عالية</dd><dt>تسديد</dt><dd>Space أو K. طوّل باش تقوى. إلا حمارت غادي تطلع الفوق</dd><dt>سرعة</dt><dd>Shift، ورد البال للنفس</dd><dt>هضرة</dt><dd>1 حتى 4</dd><dt>مانيطة</dt><dd>A باس، X تسديد، RT سرعة</dd>'}
+    : '<dt>الحركة</dt><dd>WASD أو الأسهم</dd><dt>باس</dt><dd>J أو X. ضغطة: فالأرض. طوّل: عالية</dd><dt>تسديد</dt><dd>Space أو K. طوّل باش تقوى. إلا حمارت غادي تطلع الفوق</dd><dt>سرعة</dt><dd>Shift، ورد البال للنفس</dd><dt>هضرة</dt><dd>1 حتى 4</dd><dt>زيادة</dt><dd>L باس عالية، I بينية، Q تبديل اللاعب</dd>'}
     <dt>بلا كرة</dt><dd>زر الباس كيبدل اللاعب ولا كيطلب الكرة، وزر التسديد كيدير زحلقة</dd><dt>الحارس</dt><dd>فالمربع ديالو كيشد الكرة بيديه، وزر التسديد كيخليه يرتمي</dd><dt>الجناب</dt><dd>ماكاينش التماس: الكرة كتضرب فالحيط وكترجع</dd></dl><button class="btn main" data-a="resume">فهمت</button>`);
 }
 async function share() {
@@ -537,6 +609,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const d = b.dataset, L = A.lob;
   if (b.closest('#ui,#modal,#emo')) Sound.play('ui');
+  if (d.pk) { A.padKind = d.pk; return padHelp(); }
   if (d.emo) return sendEmote(+d.emo);
   if (d.slot && L) return isHost() ? takeSlot(cid, +d.slot) : A.net && A.net.send({ t: 'slot', i: +d.slot });
   if (d.set && isHost()) { L.set[d.set] = d.v === 'true' ? true : d.v === 'false' ? false : +d.v; localStorage.tiran_set = JSON.stringify(L.set); return pushLobby(); }
@@ -551,6 +624,7 @@ document.addEventListener('click', e => {
     case 'share': share(); break;
     case 'leave': leave(); break;
     case 'help': help(); break;
+    case 'pad': padHelp(); break;
     case 'resume': resume(); break;
     case 'mute': Sound.toggle(); pauseMenu(); break;
     case 'full': fullscreen(true); break;

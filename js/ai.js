@@ -60,7 +60,7 @@
       let ch = null;
       if (ais.length) {
         const hum = sorted[0].h >= 0 && !ais.includes(sorted[0]) ? sorted[0] : null;
-        if (!hum) ch = ais[0];
+        if (!hum || (sim.press && sim.press[T])) ch = ais[0];
         else if (own ? cost(hum) > 0.5 : cost(ais[0]) < cost(hum) * 1.25 && cost(hum) > 0.3) ch = ais[0];
       }
       if (own && own.role === 0 && sim.gkHold(own)) ch = null;
@@ -108,6 +108,9 @@
       return;
     }
     const v = hyp(b.vx, b.vy);
+    if (b.chip && sim.owner < 0 && sim.t - sim.kickTime < 0.55) { a.mx = a.my = 0; a.sp = false; face(p, b.x, b.y, dt); return; }
+    // اللاعب عيط للحارس يخرج
+    if (sim.rush && sim.rush[p.team] && Math.abs(b.x - gx) < 620 && v < 620) { const ic = P.ic[p.i]; go(p, sim.owner < 0 ? ic.x : b.x, sim.owner < 0 ? ic.y : b.y, true, 8); return; }
     // تسديدة جاية للمرمى
     if (sim.owner < 0 && b.vx * -p.s > 220 && v > 320 && sim.t - sim.kickTime > lv.react * (sim.rj || 1)) {
       const tt = (Math.abs(gx - b.x)) / Math.abs(b.vx), yg = b.y + b.vy * tt;
@@ -227,6 +230,7 @@
   // ---------- بلا كرة والفريق مهاجم ----------
   function support(sim, p, P) {
     const a = p.ai, b = sim.b, s = p.s, bx = b.x * s;
+    if (sim.t < (a.runT || 0)) { go(p, clamp(p.x + s * 260, -F.W / 2 + 120, F.W / 2 - 120), p.y * 0.92, true); return; }
     if (sim.t > a.posT) {
       a.posT = sim.t + rnd(0.3, 0.55);
       let ax, ay;
@@ -253,6 +257,8 @@
     if (sim.owner === p.i) return withBall(sim, p, dt);
     const own = sim.owner >= 0 ? sim.p[sim.owner] : null;
     const gx = -p.s * F.W / 2;
+    // المدافع كيتعطل شوية قدام الباس البينية
+    if (!own && sim.thruBy === 1 - p.team && sim.t - sim.kickTime < [0.6, 0.42, 0.28][sim.opt.lvl]) { a.mx *= 0.9; a.my *= 0.9; a.sp = false; return; }
     if (!own && (P.chase[p.team] === p.i || sim.passTo === p.i)) {
       const ic = P.ic[p.i]; go(p, ic.x, ic.y, true, 8); a.sp = hyp(ic.x - p.x, ic.y - p.y) > 25; return;
     }
