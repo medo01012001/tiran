@@ -282,7 +282,7 @@ function readInput() {
   sp = sp || tch.sprint; pa = pa || tch.pass; sh = sh || tch.shoot;
   const g = getPad();
   if (g && !A.padWait) {
-    const on = i => padOn(g, i);
+    const on = i => padOn(g, PMAP[i]);
     let x = g.axes[0] || 0, y = g.axes[1] || 0; const m = hyp(x, y);
     if (m < 0.2) x = y = 0; else { const k = Math.min(1, (m - 0.2) / 0.65) / m; x *= k; y *= k; }
     const rx = g.axes[2] || 0, ry = g.axes[3] || 0, rs = hyp(rx, ry) > 0.6 ? ((Math.round(Math.atan2(ry, rx) / (Math.PI / 4)) + 8) % 8) + 1 : 0;
@@ -311,24 +311,51 @@ function padUse(g) {
   A.pad = t; if (t) A.padKind = t;
   if (inMatch()) { $('keys').innerHTML = t ? padHint() : $('keys').innerHTML; $('touch').hidden = !!t || !(COARSE && mySlot() >= 0); if (t) { $('keys').style.opacity = ''; clearTimeout(A.kt); A.kt = setTimeout(() => ($('keys').style.opacity = 0), 25000); } else showScreen(); }
 }
-const BN = { ps: { a: '✕', b: '○', x: '□', y: '△', lb: 'L1', rb: 'R1', lt: 'L2', rt: 'R2' }, xb: { a: 'A', b: 'B', x: 'X', y: 'Y', lb: 'LB', rb: 'RB', lt: 'LT', rt: 'RT' } };
-const padN = () => BN[A.padKind || 'ps'];
+const BN = { ps: ['✕', '○', '□', '△', 'L1', 'R1', 'L2', 'R2', 'Share', 'Options', 'L3', 'R3', '↑', '↓', '←', '→'], xb: ['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'View', 'Menu', 'LS', 'RS', '↑', '↓', '←', '→'] };
+// التخصيص: كل حركة فأشمن زر (الترتيب: باس، تسديد، عالية، بينية، L1، R1، L2، سرعة، توقيف)
+const PRESET = { fifa: [0, 1, 2, 3, 4, 5, 6, 7, 9], pes: [0, 2, 1, 3, 4, 7, 6, 5, 9] };
+const PACT = ['باس / محاصرة', 'تسديد / دخلة واقفة', 'باس عالية / زحلقة', 'بينية / خروج الحارس', 'تبديل اللاعب / صيفط صاحبك', 'ملفوفة / صاحبك يضغط', 'حماية الكرة / دفاع مواجه', 'سرعة', 'توقيف الماتش'];
+let PMAP = PRESET.fifa.slice();
+try { const m = JSON.parse(localStorage.tiran_pad); if (Array.isArray(m) && m.length === 9 && new Set(m).size === 9 && m.every(i => Number.isInteger(i) && i >= 0 && i < 32 && i !== 16)) PMAP = m; } catch (e) {}
+const bName = i => BN[A.padKind || 'ps'][i] || 'زر ' + (i + 1);
+const padN = () => ({ a: bName(PMAP[0]), b: bName(PMAP[1]), x: bName(PMAP[2]), y: bName(PMAP[3]), lb: bName(PMAP[4]), rb: bName(PMAP[5]), lt: bName(PMAP[6]), rt: bName(PMAP[7]) });
+function setMap(m) { PMAP = m; localStorage.tiran_pad = JSON.stringify(m); if (inMatch() && A.pad) $('keys').innerHTML = padHint(); remap(); }
+function remap(focus) {
+  const same = k => PRESET[k].every((v, i) => v === PMAP[i]);
+  modal(`<h2>خصص الأزرار</h2><p>${getPad() ? 'ختار الحركة، ومن بعد ضغط الزر اللي بغيتي فالمانيطة.' : 'ربط المانيطة وضغط أي زر فيها باش تبدا.'}</p>
+  <div class="seg"><button data-pre="fifa" class="${same('fifa') ? 'on' : ''}">بحال فيفا</button><button data-pre="pes" class="${same('pes') ? 'on' : ''}">بحال بيس</button></div>
+  <div class="maps">${PACT.map((t, i) => `<button data-map="${i}" class="${A.cap === i ? 'on' : ''}"><span>${t}</span><kbd dir="${A.cap === i ? 'rtl' : 'ltr'}">${A.cap === i ? 'ضغط زر…' : bName(PMAP[i])}</kbd></button>`).join('')}</div>
+  <button class="btn main" data-a="resume">صافي</button>`);
+  if (focus !== undefined) { const e = document.querySelector(`[data-map="${focus}"]`); if (e) e.focus({ focusVisible: true }); }
+}
+// ملي كيختار حركة، أول زر كيتضغط كيولي ديالها. إلا كان عند حركة أخرى، كيتبادلو
+function capture(cur, old) {
+  if (A.padWait) { if (!cur.some(Boolean)) A.padWait = false; return; }
+  const b = cur.findIndex((v, i) => v && !old[i] && i !== 16);
+  if (b < 0) return;
+  const i = A.cap, m = PMAP.slice(), j = m.indexOf(b);
+  if (j >= 0) m[j] = m[i];
+  m[i] = b; A.cap = null; A.padWait = true; setMap(m); remap(i);
+}
 function padHint() { const n = padN(); return `<div>باس / محاصرة <kbd>${n.a}</kbd></div><div>تسديد / دخلة <kbd>${n.b}</kbd></div><div>عالية / زحلقة <kbd>${n.x}</kbd></div><div>بينية / خروج الحارس <kbd>${n.y}</kbd></div><div>تبديل اللاعب <kbd>${n.lb}</kbd></div><div>سرعة <kbd>${n.rt}</kbd></div>`; }
 function padHelp() {
   const n = padN(), r = (k, t) => `<dt dir="ltr">${k}</dt><dd>${t}</dd>`;
-  modal(`<h2>أزرار المانيطة</h2><div class="seg"><button data-pk="ps" class="${n === BN.ps ? 'on' : ''}">PlayStation</button><button data-pk="xb" class="${n === BN.xb ? 'on' : ''}">Xbox</button></div>
+  A.cap = null;
+  modal(`<h2>أزرار المانيطة</h2><div class="seg"><button data-pk="ps" class="${A.padKind !== 'xb' ? 'on' : ''}">PlayStation</button><button data-pk="xb" class="${A.padKind === 'xb' ? 'on' : ''}">Xbox</button></div>
   <div class="padc"><div><h3>الهجوم</h3><dl>${r(n.a, 'باس')}${r(n.b, 'تسديد')}${r(n.x, 'باس عالية')}${r(n.y, 'باس بينية')}${r(n.rt, 'سرعة')}${r(n.lt, 'حماية الكرة')}${r(n.rb + ' + ' + n.b, 'تسديدة ملفوفة')}${r(n.lb + ' + ' + n.b, 'تشيپ فوق الحارس')}${r(n.rb + ' + ' + n.a, 'باس قوية')}${r(n.lb + ' + ' + n.y, 'بينية عالية')}${r(n.lb, 'صيفط صاحبك يجري')}${r(n.b + ' → ' + n.a, 'تسديدة كاذبة')}${r('R', 'مراوغة')}</dl></div>
-  <div><h3>الدفاع</h3><dl>${r(n.lb, 'تبديل اللاعب')}${r('R', 'تبديل للاعب فهاديك الجهة')}${r(n.a, 'محاصرة (بقى ضاغط)')}${r(n.b, 'دخلة واقفة')}${r(n.x, 'زحلقة')}${r(n.y, 'خروج الحارس')}${r(n.rb, 'صاحبك يضغط معاك')}${r(n.lt, 'دفاع مواجه للكرة')}${r(n.rt, 'سرعة')}</dl><p><small>طوّل الضغطة باش تزيد القوة. الأسهم ديال المانيطة: هضرة مع صحابك.</small></p></div></div><button class="btn main" data-a="resume">فهمت</button>`);
+  <div><h3>الدفاع</h3><dl>${r(n.lb, 'تبديل اللاعب')}${r('R', 'تبديل للاعب فهاديك الجهة')}${r(n.a, 'محاصرة (بقى ضاغط)')}${r(n.b, 'دخلة واقفة')}${r(n.x, 'زحلقة')}${r(n.y, 'خروج الحارس')}${r(n.rb, 'صاحبك يضغط معاك')}${r(n.lt, 'دفاع مواجه للكرة')}${r(n.rt, 'سرعة')}</dl><p><small>طوّل الضغطة باش تزيد القوة. الأسهم ديال المانيطة: هضرة مع صحابك.</small></p><button class="btn" data-a="remap">خصص الأزرار</button></div></div><button class="btn main" data-a="resume">فهمت</button>`);
 }
 function rumble(ms, k) { const g = A.pad && getPad(), v = g && g.vibrationActuator; if (v && v.playEffect) v.playEffect('dual-rumble', { duration: ms, strongMagnitude: k, weakMagnitude: k * 0.6 }).catch(() => {}); }
 // المانيطة فالقوائم: الأسهم كيتحركو، ✕ كيختار، ○ كيرجع، Options كيوقف
 function padUI() {
   const g = getPad(); if (!g) { A.padWait = false; return; }
+  if ($('modal').hidden) A.cap = null;
   const cur = g.buttons.map((b, i) => padOn(g, i)), old = A.padOld || []; A.padOld = cur;
   const hit = i => cur[i] && !old[i], menu = !inMatch() || !$('modal').hidden;
-  if (A.padWait && !cur.slice(0, 8).some(Boolean)) A.padWait = false;      // حتى يطلق الأزرار عاد يلعب
-  if (hit(9) && inMatch()) { padUse(g); A.padWait = true; $('modal').hidden ? pauseMenu() : resume(); return; }
-  if (!menu) { for (const [i, n] of [[12, 0], [15, 1], [13, 2], [14, 3]]) if (hit(i)) { padUse(g); sendEmote(n); } return; }
+  if (A.cap != null) return capture(cur, old);
+  if (A.padWait && !cur.some(Boolean)) A.padWait = false;      // حتى يطلق الأزرار عاد يلعب
+  if (hit(PMAP[8]) && inMatch()) { padUse(g); A.padWait = true; $('modal').hidden ? pauseMenu() : resume(); return; }
+  if (!menu) { for (const [i, n] of [[12, 0], [15, 1], [13, 2], [14, 3]]) if (hit(i) && !PMAP.includes(i)) { padUse(g); sendEmote(n); } return; }
   const ax = Math.abs(g.axes[0]) > 0.6 ? [Math.sign(g.axes[0]), 0] : Math.abs(g.axes[1]) > 0.6 ? [0, Math.sign(g.axes[1])] : null;
   let d = hit(12) ? [0, -1] : hit(13) ? [0, 1] : hit(14) ? [-1, 0] : hit(15) ? [1, 0] : null;
   if (ax && performance.now() > (A.padRep || 0)) { d = ax; A.padRep = performance.now() + 230; } else if (!ax) A.padRep = 0;
@@ -355,7 +382,7 @@ function padUI() {
     }
   } else if (hit(1) && !$('modal').hidden && !root.querySelector('.spin')) { A.padWait = true; resume(); }
 }
-addEventListener('gamepadconnected', e => { padUse(e.gamepad); toast('المانيطة مربوطة. نفس أزرار فيفا.'); });
+addEventListener('gamepadconnected', e => { padUse(e.gamepad); toast('المانيطة مربوطة.'); if ($('modal').querySelector('.maps')) remap(); });
 addEventListener('gamepaddisconnected', () => { if (A.pad) { padUse(null); if (inMatch() && !A.net && $('modal').hidden) pauseMenu(); } });
 addEventListener('pointerdown', e => { if (e.pointerType === 'touch') padUse(null); });
 // الجويستيك
@@ -609,6 +636,11 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b || b.disabled) return;
   const d = b.dataset, L = A.lob;
   if (b.closest('#ui,#modal,#emo')) Sound.play('ui');
+  if (d.pre) { A.cap = null; setMap(PRESET[d.pre].slice()); document.querySelector(`[data-pre="${d.pre}"]`).focus(); return; }
+  if (d.map) {
+    if (!getPad()) return toast('ربط المانيطة وضغط أي زر فيها بعدا.');
+    A.cap = A.cap === +d.map ? null : +d.map; A.padWait = true; return remap(+d.map);
+  }
   if (d.pk) { A.padKind = d.pk; return padHelp(); }
   if (d.emo) return sendEmote(+d.emo);
   if (d.slot && L) return isHost() ? takeSlot(cid, +d.slot) : A.net && A.net.send({ t: 'slot', i: +d.slot });
@@ -625,6 +657,7 @@ document.addEventListener('click', e => {
     case 'leave': leave(); break;
     case 'help': help(); break;
     case 'pad': padHelp(); break;
+    case 'remap': A.cap = null; remap(); break;
     case 'resume': resume(); break;
     case 'mute': Sound.toggle(); pauseMenu(); break;
     case 'full': fullscreen(true); break;
